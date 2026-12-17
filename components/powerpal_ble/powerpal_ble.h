@@ -71,6 +71,7 @@ class PalPulse : public Component, public ble_client::BLEClientNode
   bool discover_();
   bool write_characteristic_(uint16_t handle, uint8_t *buffer, uint16_t length);
   void begin_pairing_();
+  void restart_pairing_connection_();
   bool write_clock_if_valid_();
   void configure_interval_();
   void subscribe_records_();
@@ -132,6 +133,7 @@ class PalPulse : public Component, public ble_client::BLEClientNode
   bool live_subscribed_{false};
   bool clock_set_{false};
   bool pairing_pending_{false};
+  bool authentication_pending_{false};
   bool initialized_{false};
   bool checkpoint_dirty_{false};
   bool nvs_ready_{false};
