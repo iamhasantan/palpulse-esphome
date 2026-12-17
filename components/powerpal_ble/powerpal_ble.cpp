@@ -367,6 +367,7 @@ void PalPulse::clear_connection_() {
   this->cancel_timeout("palpulse_poll");
   this->cancel_timeout("palpulse_timeout");
   this->cancel_timeout("palpulse_subscribe_retry");
+  this->cancel_timeout("palpulse_pairing_deadline");
   if (this->checkpoint_dirty_)
     this->save_checkpoint_();
   if (this->power_)
@@ -377,6 +378,7 @@ void PalPulse::clear_connection_() {
   this->live_subscribed_ = false;
   this->clock_set_ = false;
   this->pairing_pending_ = false;
+  this->authentication_pending_ = false;
   this->initialized_ = false;
   this->first_record_ = 0;
   this->newest_record_ = 0;
@@ -423,15 +425,41 @@ bool PalPulse::write_characteristic_(uint16_t handle, uint8_t *buffer, uint16_t 
   return result == ESP_OK;
 }
 
-void PalPulse::begin_pairing_() {
-  if (this->phase_ != Phase::PAIRING || this->pairing_pending_)
+void PalPulse::restart_pairing_connection_() {
+  if (this->phase_ != Phase::PAIRING)
     return;
+  // Keep the durable energy and history cursors intact. The BLE client owns
+  // reconnection; clear this attempt before requesting a disconnect.
+  this->clear_connection_();
+  this->parent()->disconnect();
+}
+
+void PalPulse::begin_pairing_() {
+  if (this->phase_ != Phase::PAIRING || this->pairing_pending_ ||
+      this->authentication_pending_)
+    return;
+  this->cancel_timeout("palpulse_subscribe_retry");
+  if (!this->parent()->is_paired()) {
+    ESP_LOGD(TAG, "Requesting BLE authentication before Powerpal pairing");
+    const auto result = this->parent()->pair();
+    if (result == ESP_OK) {
+      this->authentication_pending_ = true;
+    } else {
+      // The stack may already be negotiating security. Retry only the
+      // authentication request, never an unauthenticated pairing-code write.
+      ESP_LOGD(TAG, "BLE authentication request not queued: %d", result);
+      this->set_timeout("palpulse_subscribe_retry", 1000, [this]() { this->begin_pairing_(); });
+    }
+    return;
+  }
+
   uint8_t bytes[4];
   wire::put_u32le(bytes, this->pairing_code_);
+  ESP_LOGD(TAG, "Writing Powerpal pairing code over authenticated BLE");
   if (this->write_characteristic_(this->attr_.pairing, bytes, sizeof(bytes))) {
     this->pairing_pending_ = true;
   } else {
-    this->set_timeout("palpulse_subscribe_retry", 5000, [this]() { this->begin_pairing_(); });
+    this->set_timeout("palpulse_subscribe_retry", 1000, [this]() { this->begin_pairing_(); });
   }
 }
 
@@ -692,24 +720,47 @@ void PalPulse::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t int
   if (!params)
     return;
   switch (event) {
-      break;
     case ESP_GATTC_SEARCH_CMPL_EVT:
+      if (params->search_cmpl.conn_id != this->parent()->get_conn_id() ||
+          this->phase_ != Phase::OFFLINE)
+        break;
+      // Hold the GATT cache until notification registration has completed.
+      this->node_state = espbt::ClientState::CONNECTED;
       if (!this->discover_()) {
         this->status_set_warning();
         break;
       }
       this->phase_ = Phase::PAIRING;
+      this->set_timeout("palpulse_pairing_deadline", 30000, [this]() {
+        if (this->phase_ == Phase::PAIRING) {
+          ESP_LOGW(TAG, "Powerpal authentication/pairing timed out; reconnecting");
+          this->restart_pairing_connection_();
+        }
+      });
       this->begin_pairing_();
       break;
     case ESP_GATTC_WRITE_CHAR_EVT: {
       const auto &write = params->write;
       if (write.handle == this->attr_.pairing && this->phase_ == Phase::PAIRING) {
+        if (!this->pairing_pending_ || write.conn_id != this->parent()->get_conn_id())
+          break;
         this->pairing_pending_ = false;
         if (write.status != ESP_GATT_OK) {
           ESP_LOGW(TAG, "Pairing-code write rejected: %d", write.status);
-          this->set_timeout("palpulse_subscribe_retry", 5000, [this]() { this->begin_pairing_(); });
-        } else if (!this->write_clock_if_valid_()) {
-          this->configure_interval_();
+          if (write.status == ESP_GATT_INSUF_AUTHENTICATION ||
+              write.status == ESP_GATT_INSUF_ENCRYPTION) {
+            // A confirmed security state did not satisfy the peer. Start
+            // a fresh BLE connection rather than repeatedly writing the code.
+            this->restart_pairing_connection_();
+          } else {
+            this->set_timeout("palpulse_subscribe_retry", 5000, [this]() { this->begin_pairing_(); });
+          }
+        } else {
+          this->cancel_timeout("palpulse_pairing_deadline");
+          this->cancel_timeout("palpulse_subscribe_retry");
+          ESP_LOGI(TAG, "Powerpal pairing code accepted");
+          if (!this->write_clock_if_valid_())
+            this->configure_interval_();
         }
       } else if (write.handle == this->attr_.clock && this->phase_ == Phase::CLOCK) {
         this->clock_set_ = write.status == ESP_GATT_OK;
@@ -789,10 +840,21 @@ void PalPulse::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t int
 }
 
 void PalPulse::gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *params) {
-  if (event != ESP_GAP_BLE_AUTH_CMPL_EVT || !params)
+  if (event != ESP_GAP_BLE_AUTH_CMPL_EVT || !params || this->phase_ != Phase::PAIRING)
     return;
-  if (params->ble_security.auth_cmpl.success && this->phase_ == Phase::PAIRING)
-    this->begin_pairing_();
+  auto &auth = params->ble_security.auth_cmpl;
+  // ESPHome forwards GAP events to every node, even when the peer differs.
+  if (!this->parent()->check_addr(auth.bd_addr))
+    return;
+  this->authentication_pending_ = false;
+  if (!auth.success) {
+    ESP_LOGW(TAG, "Powerpal BLE authentication failed: %u; reconnecting",
+             static_cast<unsigned>(auth.fail_reason));
+    this->restart_pairing_connection_();
+    return;
+  }
+  ESP_LOGI(TAG, "Powerpal BLE authentication successful");
+  this->begin_pairing_();
 }
 
 }  // namespace esphome::powerpal_ble
