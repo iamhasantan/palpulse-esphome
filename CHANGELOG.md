@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 1.1
+
+### What's Changed
+
+- Verify native-minute BLE stream continuity before advancing the counter; retry missing measurements and discard duplicate packets before accounting.
+- Add a bounded, read-only historical range replay action for the companion Home Assistant integration. Replay does not reset NVS or advance live ACK cursors.
+- Add stream continuity regression coverage.
+
+### Upgrading
+
+Use the `1.1` external component pin with PalPulse for Home Assistant 1.0.2. Preserve NVS, meter identity and calibration. Recovery depends on original native readings remaining in the Powerpal buffer. A permanently absent native minute may block forward ingestion instead of silently skipping it; investigate logs. Real-device validation is still required.
+
 ## 1.0
 
 ### Features
