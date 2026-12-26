@@ -22,7 +22,7 @@ No Powerpal cloud account is required for local metering.
 - Buffered history replay after disconnections, subject to the Powerpal meter retaining the readings.
 - Durable per-meter ESP32 NVS checkpoints and independent acknowledged-history cursor.
 - Duplicate and out-of-order measurement handling, with missing native minutes retried before advancing the counter.
-- Read-only targeted historical range replay for PalPulse for Home Assistant 1.0.2, without resetting NVS or moving live ACK cursors.
+- Read-only targeted historical range replay for PalPulse for Home Assistant 1.0.2b3, without resetting NVS or moving live ACK cursors.
 - Checkpoint, queue, BLE connection and replay diagnostics for the companion Home Assistant dashboard.
 
 ### Local control and integration
@@ -37,7 +37,7 @@ No Powerpal cloud account is required for local metering.
 - **Hardware:** A supported ESP32 development board with Bluetooth Low Energy and a compatible Powerpal meter. Select the ESPHome board definition for your actual device.
 - **Framework:** ESPHome with ESP-IDF. The repository's validated build baseline is ESPHome 2026.10.2. Other versions and boards require their own verification.
 - **History integration:** [PalPulse for Home Assistant](https://github.com/iamhasantan/palpulse-homeassistant), recommended for reliable acknowledgements and native hourly energy history.
-- **Firmware:** The example below pins the published ESPHome component version `1.1`. The Home Assistant companion is versioned separately.
+- **Firmware:** The example below pins the published ESPHome beta component version `1.1b1`. The Home Assistant companion is versioned separately.
 
 ## Home Assistant integration requirements
 
@@ -92,7 +92,7 @@ wifi:
   reboot_timeout: 0s
 
 external_components:
-  - source: github://iamhasantan/palpulse-esphome@1.1
+  - source: github://iamhasantan/palpulse-esphome@1.1b1
     components: [powerpal_ble]
     refresh: 0s
 
@@ -155,7 +155,9 @@ sensor:
 
 ## Project status
 
-PalPulse 1.1 improves native BLE continuity and adds targeted historical replay. A permanently missing native minute can block forward ingestion rather than silently lose consumption; inspect device logs if progress stops. Historical repair depends on the original meter buffer and matching Recorder counters. CI validates the component with ESPHome 2026.10.2 and an ESP-IDF firmware build; different hardware and Home Assistant setups should still be verified after installation. Back up your working ESPHome YAML and preserve the existing NVS checkpoint before firmware changes.
+**Beta release:** Use stable version `1.0` unless testing the recovery changes. Do not promote to stable until real-device validation is complete.
+
+PalPulse 1.1b1 is a beta preview that improves native BLE continuity and adds targeted historical replay. A permanently missing native minute can block forward ingestion rather than silently lose consumption; inspect device logs if progress stops. Historical repair depends on the original meter buffer and matching Recorder counters. CI validates the component with ESPHome 2026.10.2 and an ESP-IDF firmware build; different hardware and Home Assistant setups should still be verified after installation. Back up your working ESPHome YAML and preserve the existing NVS checkpoint before firmware changes.
 
 ## Links
 

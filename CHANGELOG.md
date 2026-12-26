@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 1.1
+## 1.1b1
+
+Beta preview. Not a stable release; real-device validation is required.
 
 ### What's Changed
 
@@ -12,7 +14,7 @@
 
 ### Upgrading
 
-Use the `1.1` external component pin with PalPulse for Home Assistant 1.0.2. Preserve NVS, meter identity and calibration. Recovery depends on original native readings remaining in the Powerpal buffer. A permanently absent native minute may block forward ingestion instead of silently skipping it; investigate logs. Real-device validation is still required.
+Use the `1.1b1` external component pin with PalPulse for Home Assistant 1.0.2b3. Preserve NVS, meter identity and calibration. Recovery depends on original native readings remaining in the Powerpal buffer. A permanently absent native minute may block forward ingestion instead of silently skipping it; investigate logs. Real-device validation is still required.
 
 ## 1.0
 
