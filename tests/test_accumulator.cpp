@@ -28,6 +28,10 @@ int main() {
   assert(w.start == 1000 + 11 * 60 && w.end == 1000 + 40 * 60);
   assert(!next_window(1000, 1500, 1500, 300).valid);
   assert(on_record_phase(1060, 1000) && !on_record_phase(1061, 1000));
+  assert(stream_position(1000, 0, 1000) == StreamPosition::EXPECTED);
+  assert(stream_position(1000, 1, 1000) == StreamPosition::DUPLICATE);
+  assert(stream_position(1000, 1, 1120) == StreamPosition::GAP);
+  assert(stream_position(1000, 1, 1060) == StreamPosition::EXPECTED);
   // A byte-for-byte save/restore does not alter the v1 structure.
   Checkpoint restored;
   std::memcpy(&restored, &s, sizeof(s));

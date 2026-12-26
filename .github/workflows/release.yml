@@ -8,6 +8,12 @@ on:
       - CHANGELOG.md
       - .github/workflows/release.yml
   workflow_dispatch:
+    inputs:
+      approve_stable:
+        description: 'Explicitly approve publishing a stable release after hardware testing'
+        type: boolean
+        default: false
+        required: true
 
 permissions:
   contents: write
@@ -59,20 +65,35 @@ jobs:
               notes=notes.replace(f']({target})',f']({root}{target})')
           Path(os.environ['RUNNER_TEMP'],'release-notes.md').write_text(notes,encoding='utf-8')
           PY
+          if [[ "$version" =~ b[0-9]+$ ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "${{ inputs.approve_stable }}" != true ]]; then
+              echo "::error::Stable publishing requires explicit manual approval after testing"
+              exit 1
+            fi
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
           echo "tag=$version" >> "$GITHUB_OUTPUT"
       - name: Publish tagged source for pinned external_components
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
         run: |
           set -euo pipefail
+          if [[ "$PRERELEASE" == true ]]; then
+            channel=(--prerelease --latest=false)
+          else
+            channel=(--prerelease=false --latest)
+          fi
           title="PalPulse for ESPHome $TAG"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "$title" \
-              --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+              --notes-file "$RUNNER_TEMP/release-notes.md" "${channel[@]}"
           else
             gh release create "$TAG" --target "$GITHUB_SHA" \
-              --title "$title" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+              --title "$title" --notes-file "$RUNNER_TEMP/release-notes.md" "${channel[@]}"
           fi
       - name: Verify release tag and README content
         env:
@@ -89,6 +110,29 @@ jobs:
           data=json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
           expected=Path(sys.argv[2]).read_text(encoding='utf-8').strip()
           assert data['draft'] is False
+          assert data['prerelease'] == ('b' in data['tag_name'])
           assert data['body'].strip() == expected, 'Release description does not match feature README'
           print('Published and verified:', data['html_url'])
           PY
+
+      - name: Withdraw mistakenly published stable release after beta verification
+        if: steps.version.outputs.tag == '1.1b1'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          test "$(gh release view "$TAG" --json isPrerelease --jq .isPrerelease)" = true
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh release view '1.0' --json isPrerelease --jq .isPrerelease)" = false
+          if gh release view '1.1' >/dev/null 2>&1; then
+            gh release delete '1.1' --yes
+          fi
+          # Keep the withdrawn Git tag for existing pinned installations and audit history.
+          gh release edit '1.0' --latest
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = '1.0'
+          if gh release view '1.1' >/dev/null 2>&1; then
+            echo "::error::Withdrawn stable release still exists"
+            exit 1
+          fi

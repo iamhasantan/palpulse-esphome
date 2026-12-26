@@ -41,6 +41,9 @@ void PalPulse::setup() {
              this->counter_.device_key);
     this->register_service(&PalPulse::replay_from_checkpoint_, service_name);
     ESP_LOGI(TAG, "Safe replay action suffix: %s", service_name);
+    snprintf(service_name, sizeof(service_name), "palpulse_range_%08" PRIx32,
+             this->counter_.device_key);
+    this->register_service(&PalPulse::replay_range_, service_name, {"start", "end"});
 #else
     ESP_LOGE(TAG, "Reliable history requires api.custom_services: true");
     this->history_replay_fault_ = true;
@@ -169,6 +172,46 @@ void PalPulse::replay_from_checkpoint_() {
   }
   ESP_LOGI(TAG, "Safe replay requested from acknowledged timestamp %" PRIu32,
            this->history_ack_.timestamp);
+  this->schedule_poll_(1000);
+}
+
+void PalPulse::replay_range_(int32_t start, int32_t end) {
+  // A separate read-only stream: never change cumulative NVS or ACK cursors.
+  if (!this->reliable_history_enabled_ || !this->history_events_enabled_ ||
+      !this->nvs_ready_ || this->checkpoint_dirty_ || this->range_start_ ||
+      this->phase_ != Phase::READY || start <= 0 || end <= start ||
+      uint32_t(end - start) > 6u * 3600u || start % 3600 || end % 3600 ||
+      uint32_t(end) > this->history_ack_.timestamp) {
+    ESP_LOGW(TAG, "Historical range request refused: invalid range or meter busy");
+    return;
+  }
+  this->range_start_ = uint32_t(start);
+  this->range_end_ = uint32_t(end);
+  if (this->request_ == Request::NONE)
+    this->schedule_poll_(1000);
+}
+
+void PalPulse::finish_range_batch_() {
+#ifdef USE_API_HOMEASSISTANT_SERVICES
+  // One bounded event per complete native batch. A missed API event can be
+  // requested again; the receiver must deduplicate and require full hours.
+  std::string pulses;
+  for (uint32_t i = 0; i < this->records_seen_; ++i) {
+    if (i) pulses += ",";
+    pulses += std::to_string(this->range_pulses_[i]);
+  }
+  this->fire_homeassistant_event("esphome.palpulse_record", {
+      {"meter", this->parent()->address_str()},
+      {"historical_only", "true"},
+      {"timestamp", std::to_string(this->active_start_)},
+      {"pulses_csv", pulses},
+      {"pulses_per_kwh", std::to_string(this->pulses_per_kwh_)},
+  });
+#endif
+  const uint32_t next = this->active_end_ + accounting::RECORD_PERIOD_SECONDS;
+  this->range_start_ = next < this->range_end_ ? next : 0;
+  if (!this->range_start_) this->range_end_ = 0;
+  this->historical_stream_ = false;
   this->schedule_poll_(1000);
 }
 
@@ -385,6 +428,8 @@ void PalPulse::clear_connection_() {
   this->active_start_ = 0;
   this->active_end_ = 0;
   this->records_seen_ = 0;
+  this->historical_stream_ = false;
+  this->range_start_ = this->range_end_ = 0;
 }
 
 bool PalPulse::discover_() {
@@ -555,6 +600,35 @@ void PalPulse::handle_bounds_(const uint8_t *bytes, size_t length) {
     this->schedule_poll_(5000);
     return;
   }
+  if (this->range_start_ && !this->history_count_) {
+    // Align requested UTC hours to the meter's native minute phase.
+    const uint32_t phase = bounds.oldest % 60u;
+    const uint32_t first = this->range_start_ +
+        (phase + 60u - this->range_start_ % 60u) % 60u;
+    const uint32_t last = this->range_end_ - 60u + phase;
+    if (first < bounds.oldest || last > bounds.newest || first > last) {
+      ESP_LOGW(TAG, "Historical range no longer fully available in meter buffer");
+      this->range_start_ = this->range_end_ = 0;
+      this->schedule_poll_(1000);
+      return;
+    }
+    this->first_record_ = bounds.oldest;
+    this->newest_record_ = bounds.newest;
+    this->active_start_ = first;
+    const uint32_t batch_end = first + (accounting::MAX_RECORDS_PER_REQUEST - 1) * 60u;
+    this->active_end_ = batch_end < last ? batch_end : last;
+    this->records_seen_ = 0;
+    this->historical_stream_ = true;
+    uint8_t payload[8];
+    wire::request_payload(payload, this->active_start_, this->active_end_);
+    this->request_ = Request::STREAM;
+    if (!this->write_characteristic_(this->attr_.request, payload, sizeof(payload))) {
+      this->request_timeout_();
+      return;
+    }
+    this->set_timeout("palpulse_timeout", 45000, [this]() { this->request_timeout_(); });
+    return;
+  }
   if (this->reliable_history_enabled_) {
     if (this->history_replay_fault_)
       return;
@@ -610,6 +684,28 @@ void PalPulse::handle_record_(const uint8_t *bytes, size_t length) {
   if (input.recorded_at < this->active_start_ || input.recorded_at > this->active_end_ ||
       !accounting::on_record_phase(input.recorded_at, this->first_record_)) {
     ESP_LOGW(TAG, "Dropped non-native or out-of-window record at %" PRIu32, input.recorded_at);
+    return;
+  }
+  const auto position = accounting::stream_position(
+      this->active_start_, this->records_seen_, input.recorded_at);
+  if (position == accounting::StreamPosition::DUPLICATE)
+    return;
+  if (position == accounting::StreamPosition::GAP) {
+    ESP_LOGW(TAG, "Missing native minute before %" PRIu32 "; retrying without advancing past it",
+             input.recorded_at);
+    this->cancel_timeout("palpulse_timeout");
+    this->request_timeout_();
+    return;
+  }
+  if (this->historical_stream_) {
+    if (this->records_seen_ >= this->range_pulses_.size()) {
+      this->cancel_timeout("palpulse_timeout");
+      this->request_timeout_();
+      return;
+    }
+    this->range_pulses_[this->records_seen_++] = input.pulse_count;
+    if (input.recorded_at == this->active_end_)
+      this->stream_complete_();
     return;
   }
   if (this->reliable_history_enabled_ && this->history_replay_fault_)
@@ -672,6 +768,10 @@ void PalPulse::handle_live_(const uint8_t *bytes, size_t length) {
 void PalPulse::stream_complete_() {
   this->cancel_timeout("palpulse_timeout");
   this->request_ = Request::NONE;
+  if (this->historical_stream_) {
+    this->finish_range_batch_();
+    return;
+  }
   if (!this->save_checkpoint_()) {
     ESP_LOGE(TAG, "Suppressing cumulative energy publish because checkpoint is not durable");
     this->schedule_poll_(5000);
@@ -699,6 +799,11 @@ void PalPulse::stream_complete_() {
 }
 
 void PalPulse::request_timeout_() {
+  if (this->historical_stream_ || this->range_start_) {
+    this->historical_stream_ = false;
+    this->range_start_ = this->range_end_ = 0;
+    ESP_LOGW(TAG, "Historical range interrupted; request again for missing evidence");
+  }
   ESP_LOGW(TAG, "Powerpal request timed out; retrying from last durable or in-memory timestamp");
   if (this->request_ == Request::STREAM && this->checkpoint_dirty_) {
     if (this->save_checkpoint_())
