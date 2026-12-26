@@ -112,6 +112,15 @@ inline Window next_window(uint32_t first, uint32_t last, uint32_t cursor, uint32
           static_cast<uint32_t>(last_in_window < last ? last_in_window : last), true};
 }
 
+// A stream may only advance through its contiguous prefix. Duplicate packets
+// are harmless; a later packet cannot prove the intervening native records.
+enum class StreamPosition { DUPLICATE, EXPECTED, GAP };
+inline StreamPosition stream_position(uint32_t start, uint32_t seen, uint32_t stamp) {
+  const uint64_t expected = uint64_t(start) + uint64_t(seen) * RECORD_PERIOD_SECONDS;
+  return stamp < expected ? StreamPosition::DUPLICATE :
+         stamp == expected ? StreamPosition::EXPECTED : StreamPosition::GAP;
+}
+
 inline bool on_record_phase(uint32_t timestamp, uint32_t first) {
   return timestamp && first && timestamp % RECORD_PERIOD_SECONDS == first % RECORD_PERIOD_SECONDS;
 }
