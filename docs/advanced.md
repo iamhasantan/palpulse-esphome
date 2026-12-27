@@ -1,16 +1,13 @@
 # Technical setup and compatibility notes
 
-This is the detailed original experimental setup guide. Use the root README for current installation information.
+This technical guide covers stable ESPHome 1.1. Use the [root README](../README.md) for the complete installation example.
 
 # PalPulse for ESPHome
 
 An independent **Powerpal BLE** external component for ESPHome and Home Assistant.
 Runs locally on ESP32 with **ESP-IDF**. No Powerpal cloud dependency.
 
-**Status: experimental.** The component has paired with a physical Powerpal,
-delivered live sensor readings and replayed measurements. Extended operation,
-restart recovery and Home Assistant historical statistics imports remain
-under test. Keep a backup of working firmware and the existing NVS checkpoint.
+**Status: stable 1.1.** Promoted from the tested 1.1b3 component without runtime changes. Live readings and historical replay have been exercised on a physical meter. Other hardware and outage scenarios still require verification. Keep a backup of working firmware and the existing NVS checkpoint.
 
 ## Features
 
@@ -19,7 +16,7 @@ under test. Keep a backup of working firmware and the existing NVS checkpoint.
 - Versioned per-meter NVS checkpoint with backwards-compatible v1 recovery
 - Duplicate/out-of-order rejection, bounded catch-up and conservative daily totals
 - Cumulative energy, daily energy, battery and watts as ordinary ESPHome sensors
-- C++ unit tests, sanitizers and an ESPHome 2026.10.2 ESP-IDF build workflow
+- C++ unit tests, sanitizers and an ESPHome 2026.12.2 ESP-IDF build workflow
 
 ## Configuration
 
@@ -29,7 +26,7 @@ the meter simultaneously.
 
 ```yaml
 external_components:
-  - source: github://iamhasantan/palpulse-esphome@1.0
+  - source: github://iamhasantan/palpulse-esphome@1.1
     components: [powerpal_ble]
     refresh: 0s
 
@@ -75,15 +72,17 @@ HACS integration can import complete native-minute record sequences as correctly
 timestamped, hourly **external** energy statistics. It does not overwrite the
 ordinary Total Energy sensor or Home Assistant recorder history.
 
-To enable the experimental data path, add to the **existing** YAML blocks:
+To enable reliable historical delivery, add to the **existing** YAML blocks:
 
 ```yaml
 api:
   homeassistant_services: true  # retain your existing encryption and reboot options
+  custom_services: true
 
 sensor:
   - platform: powerpal_ble
     history_events: true        # retain all your existing sensor options
+    reliable_history: true
 ```
 
 Within the Home Assistant ESPHome device's configuration, enable
@@ -92,12 +91,7 @@ The event name is `esphome.palpulse_record`. Each event contains
 `meter`, original `timestamp`, `pulses`, `total_pulses`, and
 `pulses_per_kwh`. No pairing code or cloud API key is transmitted.
 
-The sender is **opt-in** and uses a bounded 512-record RAM queue, paced at about
-8 events/second. It emits only after NVS checkpoint persistence succeeds.
-These native API events are **not acknowledged**. Events can still be lost if
-Home Assistant is disconnected or its queue cannot keep up; the HACS
-importer refuses incomplete hours instead of inventing consumption. That makes
-this beta deliberately conservative, not a lossless history transport.
+History events are opt-in. Reliable history keeps a separate persisted acknowledgement cursor and retains unacknowledged records for replay from the meter buffer. Best-effort history without reliable mode is not acknowledged. The matching companion can also request bounded historical ranges without moving the live counter or ACK cursor; status events report acceptance, reading, batch emission and completion or failure. A completed firmware stream does not guarantee receipt by Home Assistant. The integration never invents missing electricity readings.
 
 Do **not** select both existing Powerpal Total Energy and the new external
 statistic as two grid consumption sources. Test the new external statistic
@@ -139,13 +133,13 @@ forks' extra sensor types are intentionally out of scope.
 
 ```sh
 make test
-python -m pip install "esphome==2026.10.2"
+python -m pip install "esphome==2026.12.2"
 esphome config ci-powerpal.yaml
 esphome compile ci-powerpal.yaml
 ```
 
-See [test plan](docs/TEST_PLAN.md), [source provenance](docs/PROVENANCE.md)
-and [changelog](CHANGELOG.md).
+See [test plan](TEST_PLAN.md), [source provenance](PROVENANCE.md)
+and [changelog](../CHANGELOG.md).
 
 ## Credit and licence
 
@@ -153,8 +147,8 @@ PalPulse's BLE client, ESPHome integration and history-event sender were
 implemented independently for this project, not copied from third-party BLE
 integrations. Measurement and checkpoint algorithms were developed as original
 work in an earlier prototype and refined here. Their development history is
-recorded in [PROVENANCE.md](docs/PROVENANCE.md), alongside appropriate credit
+recorded in [PROVENANCE.md](PROVENANCE.md), alongside appropriate credit
 for publicly documented Powerpal protocol research.
 
-Source is offered under [MIT](LICENSE). Compiled ESPHome firmware also contains
+Source is offered under [MIT](../LICENSE). Compiled ESPHome firmware also contains
 third-party runtime dependencies and may have additional GPL obligations.

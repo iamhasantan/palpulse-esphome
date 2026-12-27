@@ -5,7 +5,7 @@
 - C++17 helpers compile with warnings as errors.
 - BLE payload tests pass, including truncated and null inputs.
 - C++ sanitizers pass.
-- ESPHome 2026.10.2 validates the example config and compiles full ESP-IDF
+- ESPHome 2026.12.2 validates the example config and compiles full ESP-IDF
   firmware for classic ESP32 within an 18-minute timeout.
 
 ## Hardware validation before merge
@@ -32,8 +32,8 @@ explicit owner approval before merging or replacing production firmware.
 
 ## HACS companion acceptance tests
 
-- Enable `api.homeassistant_services: true` plus `history_events: true` and
-  allow Home Assistant actions for the ESPHome device.
+- Enable `api.homeassistant_services: true`, `api.custom_services: true`, `history_events: true` and `reliable_history: true`; allow Home Assistant actions for the ESPHome device.
+- Verify the independent ACK cursor advances after durable receipt, and that a targeted historical replay submits all native minute batches without changing the live counter or ACK cursor. Confirm receipt separately in Home Assistant.
 - Verify `esphome.palpulse_record` events contain UTC timestamps, exact pulses,
   cumulative pulse counts, the meter MAC and calibration. No credentials.
 - Test one complete UTC hour with 60 native-minute records, then confirm the
