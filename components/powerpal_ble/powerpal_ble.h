@@ -112,6 +112,9 @@ class PalPulse : public Component, public ble_client::BLEClientNode
   void replay_from_checkpoint_();
   void replay_range_(int32_t start, int32_t end);
   void finish_range_batch_();
+  void range_status_(const char *status, const char *reason, uint32_t start, uint32_t end);
+  void abort_range_(const char *reason);
+  uint32_t range_accepted_ms_{0};
   bool historical_stream_{false};
   uint32_t range_start_{0};
   uint32_t range_end_{0};

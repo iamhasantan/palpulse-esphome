@@ -78,6 +78,16 @@ void PalPulse::queue_history_record_(uint32_t timestamp, uint16_t pulses, uint64
 }
 
 void PalPulse::loop() {
+  // A queued range must not disappear behind a long normal polling interval.
+  // Bound its wait even if the normal ACK queue or BLE state never becomes ready.
+  if (this->range_start_ && millis() - this->range_accepted_ms_ >= 600000u) {
+    if (this->historical_stream_) {
+      this->cancel_timeout("palpulse_timeout");
+      this->request_ = Request::NONE;
+    }
+    this->abort_range_("range deadline exceeded");
+    this->schedule_poll_(1000);
+  }
   // Report the last *durably saved* counter status every minute even while
   // the Powerpal BLE client is offline. A missing HA report must no longer
   // be confused with a temporarily disconnected BLE meter. Any unsaved
@@ -177,18 +187,50 @@ void PalPulse::replay_from_checkpoint_() {
 
 void PalPulse::replay_range_(int32_t start, int32_t end) {
   // A separate read-only stream: never change cumulative NVS or ACK cursors.
-  if (!this->reliable_history_enabled_ || !this->history_events_enabled_ ||
-      !this->nvs_ready_ || this->checkpoint_dirty_ || this->range_start_ ||
-      this->phase_ != Phase::READY || start <= 0 || end <= start ||
-      uint32_t(end - start) > 6u * 3600u || start % 3600 || end % 3600 ||
-      uint32_t(end) > this->history_ack_.timestamp) {
-    ESP_LOGW(TAG, "Historical range request refused: invalid range or meter busy");
+  ESP_LOGI(TAG, "Historical range action received: %" PRId32 " to %" PRId32, start, end);
+  const char *reason = nullptr;
+  if (start <= 0 || end <= start || uint32_t(end - start) > 6u * 3600u ||
+      start % 3600 || end % 3600)
+    reason = "invalid UTC hour range";
+  else if (!this->reliable_history_enabled_ || !this->history_events_enabled_ || !this->nvs_ready_)
+    reason = "reliable history or NVS unavailable";
+  else if (this->history_replay_fault_)
+    reason = "live replay fault";
+  else if (uint32_t(end) > this->history_ack_.timestamp)
+    reason = "range beyond ACK cursor";
+  else if (this->range_start_)
+    reason = "another range already queued";
+  else if (this->phase_ != Phase::READY)
+    reason = "BLE not ready";
+  if (reason) {
+    this->range_status_("refused", reason, start > 0 ? uint32_t(start) : 0,
+                        end > 0 ? uint32_t(end) : 0);
     return;
   }
   this->range_start_ = uint32_t(start);
   this->range_end_ = uint32_t(end);
+  this->range_accepted_ms_ = millis();
+  this->range_status_("accepted", "queued behind live work if necessary", this->range_start_, this->range_end_);
   if (this->request_ == Request::NONE)
     this->schedule_poll_(1000);
+}
+
+void PalPulse::range_status_(const char *status, const char *reason, uint32_t start, uint32_t end) {
+  ESP_LOGI(TAG, "Historical range %s: %" PRIu32 " to %" PRIu32 " (%s)", status, start, end, reason);
+#ifdef USE_API_HOMEASSISTANT_SERVICES
+  if (this->history_events_enabled_)
+    this->fire_homeassistant_event("esphome.palpulse_range_status", {
+        {"meter", this->parent()->address_str()}, {"status", status}, {"reason", reason},
+        {"start", std::to_string(start)}, {"end", std::to_string(end)},
+    });
+#endif
+}
+
+void PalPulse::abort_range_(const char *reason) {
+  if (this->range_start_)
+    this->range_status_("failed", reason, this->range_start_, this->range_end_);
+  this->historical_stream_ = false;
+  this->range_start_ = this->range_end_ = 0;
 }
 
 void PalPulse::finish_range_batch_() {
@@ -208,15 +250,21 @@ void PalPulse::finish_range_batch_() {
       {"pulses_per_kwh", std::to_string(this->pulses_per_kwh_)},
   });
 #endif
+  this->range_status_("batch_emitted", "complete native batch submitted to API",
+                      this->active_start_, this->active_end_);
   const uint32_t next = this->active_end_ + accounting::RECORD_PERIOD_SECONDS;
-  this->range_start_ = next < this->range_end_ ? next : 0;
-  if (!this->range_start_) this->range_end_ = 0;
+  if (next >= this->range_end_) {
+    this->range_status_("complete", "all native batches submitted to API", this->range_start_, this->range_end_);
+    this->range_start_ = this->range_end_ = 0;
+  } else {
+    this->range_start_ = next;
+  }
   this->historical_stream_ = false;
   this->schedule_poll_(1000);
 }
 
 void PalPulse::dump_config() {
-  ESP_LOGCONFIG(TAG, "PalPulse Powerpal BLE");
+  ESP_LOGCONFIG(TAG, "PalPulse Powerpal BLE (1.1b3)");
   ESP_LOGCONFIG(TAG, "  Local BLE meter: %s", this->parent()->address_str());
   ESP_LOGCONFIG(TAG, "  Reading interval: %u minutes", this->interval_minutes_);
   ESP_LOGCONFIG(TAG, "  Live pulse updates: %s", this->wants_live_power_ ? "enabled" : "disabled");
@@ -428,8 +476,7 @@ void PalPulse::clear_connection_() {
   this->active_start_ = 0;
   this->active_end_ = 0;
   this->records_seen_ = 0;
-  this->historical_stream_ = false;
-  this->range_start_ = this->range_end_ = 0;
+  this->abort_range_("BLE disconnected");
 }
 
 bool PalPulse::discover_() {
@@ -558,7 +605,8 @@ void PalPulse::finish_subscription_() {
 }
 
 void PalPulse::schedule_poll_(uint32_t milliseconds) {
-  this->set_timeout("palpulse_poll", milliseconds, [this]() { this->poll_(); });
+  this->set_timeout("palpulse_poll", accounting::historical_poll_delay(milliseconds, this->range_start_ != 0),
+                    [this]() { this->poll_(); });
 }
 
 void PalPulse::poll_() {
@@ -566,6 +614,13 @@ void PalPulse::poll_() {
     return;
   if (this->write_clock_if_valid_())
     return;
+  if (this->range_start_ && this->checkpoint_dirty_) {
+    if (!this->save_checkpoint_()) {
+      this->schedule_poll_(1000);
+      return;
+    }
+    this->publish_energy_(false);
+  }
   if (this->reliable_history_enabled_ && this->history_count_ != 0) {
     // Do not poll BLE for another batch while the native API is awaiting
     // durable Home Assistant ACKs. Loop() continues transmitting the head.
@@ -601,24 +656,20 @@ void PalPulse::handle_bounds_(const uint8_t *bytes, size_t length) {
     return;
   }
   if (this->range_start_ && !this->history_count_) {
-    // Align requested UTC hours to the meter's native minute phase.
-    const uint32_t phase = bounds.oldest % 60u;
-    const uint32_t first = this->range_start_ +
-        (phase + 60u - this->range_start_ % 60u) % 60u;
-    const uint32_t last = this->range_end_ - 60u + phase;
-    if (first < bounds.oldest || last > bounds.newest || first > last) {
-      ESP_LOGW(TAG, "Historical range no longer fully available in meter buffer");
-      this->range_start_ = this->range_end_ = 0;
+    const auto window = accounting::historical_window(this->range_start_, this->range_end_,
+                                                       bounds.oldest, bounds.newest);
+    if (!window.valid) {
+      this->abort_range_("requested native minutes outside reported buffer");
       this->schedule_poll_(1000);
       return;
     }
     this->first_record_ = bounds.oldest;
     this->newest_record_ = bounds.newest;
-    this->active_start_ = first;
-    const uint32_t batch_end = first + (accounting::MAX_RECORDS_PER_REQUEST - 1) * 60u;
-    this->active_end_ = batch_end < last ? batch_end : last;
+    this->active_start_ = window.start;
+    this->active_end_ = window.end;
     this->records_seen_ = 0;
     this->historical_stream_ = true;
+    this->range_status_("reading", "sending BLE measurement request", this->active_start_, this->active_end_);
     uint8_t payload[8];
     wire::request_payload(payload, this->active_start_, this->active_end_);
     this->request_ = Request::STREAM;
@@ -799,10 +850,9 @@ void PalPulse::stream_complete_() {
 }
 
 void PalPulse::request_timeout_() {
-  if (this->historical_stream_ || this->range_start_) {
-    this->historical_stream_ = false;
-    this->range_start_ = this->range_end_ = 0;
-    ESP_LOGW(TAG, "Historical range interrupted; request again for missing evidence");
+  if (this->historical_stream_) {
+    ESP_LOGW(TAG, "Historical batch interrupted after %" PRIu32 " native minutes", this->records_seen_);
+    this->abort_range_("historical BLE stream incomplete or timed out");
   }
   ESP_LOGW(TAG, "Powerpal request timed out; retrying from last durable or in-memory timestamp");
   if (this->request_ == Request::STREAM && this->checkpoint_dirty_) {
@@ -882,7 +932,10 @@ void PalPulse::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t int
           this->set_timeout("palpulse_subscribe_retry", 5000, [this]() { this->configure_interval_(); });
       } else if (write.handle == this->attr_.request && this->request_ == Request::STREAM &&
                  write.status != ESP_GATT_OK) {
+        ESP_LOGW(TAG, "Powerpal measurement request rejected: %d", write.status);
         this->cancel_timeout("palpulse_timeout");
+        if (this->historical_stream_)
+          this->abort_range_("BLE measurement request rejected");
         this->request_ = Request::NONE;
         this->schedule_poll_(5000);
       }
