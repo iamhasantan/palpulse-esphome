@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 1.1b3
+
+### What's Changed
+
+- Preserve queued historical requests behind ordinary live work and limit normal poll delays while a historical request is pending.
+- Emit explicit historical action receipt, acceptance/refusal reasons, BLE read attempts, completed batches and failures through firmware logs and a dedicated status event.
+- Bound queued replay lifetime, clear failed historical streams and preserve existing NVS and ACK cursors.
+- Test the exact two-hour recovery interval and nonzero native timestamp phases. Validate firmware against ESPHome 2026.12.2.
+
+### Upgrading
+
+Beta for hardware testing only. Pin `1.1b3` and listen to `esphome.palpulse_range_status` alongside `esphome.palpulse_record`. Batch emission is not confirmation of Home Assistant receipt. No historic data is fabricated or automatically written to Recorder. Stable 1.0 is unchanged.
+
 ## 1.1b2
 
 ### What's Changed

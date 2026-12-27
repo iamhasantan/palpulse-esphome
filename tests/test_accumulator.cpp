@@ -2,6 +2,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 
 using namespace esphome::powerpal_ble::accounting;
 
@@ -32,6 +33,24 @@ int main() {
   assert(stream_position(1000, 1, 1000) == StreamPosition::DUPLICATE);
   assert(stream_position(1000, 1, 1120) == StreamPosition::GAP);
   assert(stream_position(1000, 1, 1060) == StreamPosition::EXPECTED);
+  // Real Christmas gap and non-zero native phase, all four batches.
+  const uint32_t start = 1798192800u, end = 1798200000u;
+  for (uint32_t phase : {0u, 17u, 59u}) {
+    uint32_t cursor = start;
+    for (uint32_t batch = 0; batch < 4; ++batch) {
+      auto historical = historical_window(cursor, end, start - 3600 + phase, end + 3600 + phase);
+      assert(historical.valid && historical.start == start + phase + batch * 1800);
+      assert(historical.end == historical.start + 29 * 60);
+      cursor = historical.end + 60;
+    }
+    assert(cursor >= end);
+    assert(!historical_window(cursor, end, start - 3600 + phase, end + 3600 + phase).valid);
+  }
+  assert(!historical_window(start, end, start + 60, end + 3600).valid);
+  assert(!historical_window(start, end, start - 3600, end - 120).valid);
+  assert(historical_poll_delay(300000, true) == 1000);
+  assert(historical_poll_delay(300000, false) == 300000);
+  assert(historical_poll_delay(500, true) == 500);
   // A byte-for-byte save/restore does not alter the v1 structure.
   Checkpoint restored;
   std::memcpy(&restored, &s, sizeof(s));

@@ -112,6 +112,27 @@ inline Window next_window(uint32_t first, uint32_t last, uint32_t cursor, uint32
           static_cast<uint32_t>(last_in_window < last ? last_in_window : last), true};
 }
 
+// Return the next bounded native batch inside a half-open historical range.
+// After a batch, the cursor is an actual native minute, not necessarily UTC-aligned.
+inline Window historical_window(uint32_t cursor, uint32_t end, uint32_t oldest, uint32_t newest) {
+  if (!cursor || end <= cursor || !oldest || newest < oldest)
+    return {};
+  const uint64_t phase = oldest % RECORD_PERIOD_SECONDS;
+  const uint64_t first = uint64_t(cursor) +
+      (phase + RECORD_PERIOD_SECONDS - cursor % RECORD_PERIOD_SECONDS) % RECORD_PERIOD_SECONDS;
+  if (first >= end)
+    return {};
+  const uint64_t last = first + ((uint64_t(end) - 1 - first) / RECORD_PERIOD_SECONDS) * RECORD_PERIOD_SECONDS;
+  if (first < oldest || last > newest)
+    return {};
+  const uint64_t cap = first + (MAX_RECORDS_PER_REQUEST - 1) * RECORD_PERIOD_SECONDS;
+  return {static_cast<uint32_t>(first), static_cast<uint32_t>(cap < last ? cap : last), true};
+}
+
+inline uint32_t historical_poll_delay(uint32_t ordinary_delay, bool range_pending) {
+  return range_pending && ordinary_delay > 1000u ? 1000u : ordinary_delay;
+}
+
 // A stream may only advance through its contiguous prefix. Duplicate packets
 // are harmless; a later packet cannot prove the intervening native records.
 enum class StreamPosition { DUPLICATE, EXPECTED, GAP };
