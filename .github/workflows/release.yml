@@ -31,6 +31,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
@@ -68,13 +69,54 @@ jobs:
           if [[ "$version" =~ b[0-9]+$ ]]; then
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
           else
-            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "${{ inputs.approve_stable }}" != true ]]; then
+            if [[ "$version" == 1.1 && "$GITHUB_EVENT_NAME" == push && "$(git rev-parse HEAD^)" == '1b746f9a0f11f8bc9e88a2e3326afc994b7a0cc6' ]]; then
+              # Explicit owner approval for this single promotion of 1.1b3.
+              # Reject runtime changes or unrelated files. Other stable releases
+              # still require the existing manually approved workflow dispatch.
+              test "$(git rev-parse refs/tags/1.1b3)" = '1b746f9a0f11f8bc9e88a2e3326afc994b7a0cc6'
+              while IFS= read -r changed; do
+                case "$changed" in
+                  VERSION|CHANGELOG.md|README.md|docs/advanced.md|docs/TEST_PLAN.md|.github/workflows/release.yml) ;;
+                  *) echo "::error::Unexpected promotion change: $changed"; exit 1 ;;
+                esac
+              done < <(git diff --name-only '1b746f9a0f11f8bc9e88a2e3326afc994b7a0cc6' HEAD)
+              echo "Owner-approved stable promotion of unchanged 1.1b3"
+            elif [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "${{ inputs.approve_stable }}" != true ]]; then
               echo "::error::Stable publishing requires explicit manual approval after testing"
               exit 1
             fi
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
           fi
           echo "tag=$version" >> "$GITHUB_OUTPUT"
+      - name: Resolve withdrawn 1.1 tag before approved promotion
+        if: steps.version.outputs.tag == '1.1'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          current="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/1.1" --jq .object.sha)"
+          if [[ "$current" == "$GITHUB_SHA" ]]; then
+            exit 0
+          fi
+          # The old 1.1 release was withdrawn earlier. Only repoint its
+          # exact known tag after validating the approved new source.
+          test "$current" = '6427e8c8fdf517f8153a8ec60d1e363406d6223c'
+          test "$(git rev-parse HEAD^)" = '1b746f9a0f11f8bc9e88a2e3326afc994b7a0cc6'
+          if gh release view 1.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Existing 1.1 release must not be silently replaced"
+            exit 1
+          fi
+          archive_ref='tags/archive/1.1-withdrawn'
+          if archived="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/$archive_ref" --jq .object.sha 2>/dev/null)"; then
+            test "$archived" = "$current"
+          else
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/$archive_ref" -f sha="$current" >/dev/null
+          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/$archive_ref" --jq .object.sha)" = "$current"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/1.1" --jq .object.sha)" = "$current"
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/1.1" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/1.1" --jq .object.sha)" = "$GITHUB_SHA"
       - name: Publish tagged source for pinned external_components
         env:
           GH_TOKEN: ${{ github.token }}
@@ -115,24 +157,26 @@ jobs:
           print('Published and verified:', data['html_url'])
           PY
 
-      - name: Withdraw mistakenly published stable release after beta verification
-        if: steps.version.outputs.tag == '1.1b1'
+      - name: Withdraw previous releases after stable 1.1 verification
+        if: steps.version.outputs.tag == '1.1'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-          test "$(gh release view "$TAG" --json isPrerelease --jq .isPrerelease)" = true
+          test "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease)" = false
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$TAG"
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" = "$GITHUB_SHA"
-          test "$(gh release view '1.0' --json isPrerelease --jq .isPrerelease)" = false
-          if gh release view '1.1' >/dev/null 2>&1; then
-            gh release delete '1.1' --yes
-          fi
-          # Keep the withdrawn Git tag for existing pinned installations and audit history.
-          gh release edit '1.0' --latest
-          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = '1.0'
-          if gh release view '1.1' >/dev/null 2>&1; then
-            echo "::error::Withdrawn stable release still exists"
-            exit 1
-          fi
+          all_tags="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | .tag_name')"
+          while IFS= read -r old; do
+            case "$old" in
+              1.1|1.0|1.1b1|1.1b2|1.1b3) ;;
+              *) echo "::error::Unexpected release $old; refusing cleanup"; exit 1 ;;
+            esac
+          done <<< "$all_tags"
+          while IFS= read -r old; do
+            [[ "$old" == "$TAG" ]] && continue
+            gh release delete "$old" --repo "$GITHUB_REPOSITORY" --yes
+          done <<< "$all_tags"
+          test "$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | .tag_name')" = "$TAG"

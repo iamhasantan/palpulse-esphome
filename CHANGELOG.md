@@ -1,6 +1,24 @@
 # Changelog
 
-## Unreleased
+## 1.1
+
+**Stable release.** Promotes the hardware-tested 1.1b3 implementation without changing component source, tests, configuration fixtures or NVS formats. Supersedes earlier published releases; the historical notes below remain for reference.
+
+### What's Changed
+
+- Local Powerpal BLE monitoring with live power, cumulative and daily energy, battery reporting and standard ESPHome encrypted API and OTA.
+- Wait for BLE authentication before pairing-code writes; validate peer callbacks and reconnect after authentication failure or pairing timeout.
+- Verify native-minute continuity before advancing counters; ignore duplicate packets and retry interrupted measurement streams.
+- Preserve per-meter cumulative NVS checkpoints and the independently persisted acknowledged-history cursor across normal OTA upgrades and restarts.
+- Support bounded, read-only targeted historical replay for acknowledged past measurements. Queue requests behind live work, prioritize live delivery, emit complete batches and report detailed acceptance, read, completion and failure status.
+- Report checkpoint heartbeats, BLE connectivity, queue state and replay diagnostics. Original readings must remain available in the Powerpal buffer; never fabricate missing electricity consumption.
+- Retain the ESPHome 2026.12.2 ESP-IDF validation baseline, native regression tests and sanitizer coverage.
+
+### Compatibility and upgrading
+
+Pin `github://iamhasantan/palpulse-esphome@1.1` and perform a normal OTA installation. Preserve existing NVS, calibration, meter identity and working configuration. The recommended companion is PalPulse Home Assistant 1.0.2b7, which is separately undergoing stable-release acceptance testing. Earlier compatible HA versions may support ordinary metering and ACKs; targeted recovery requires the matching range action.
+
+Real-device testing demonstrated live collection and successful native replay with 1.1b3. The companion subsequently restored the independently verified missing and under-recorded energy. Broader hardware compatibility and all outage scenarios are not guaranteed by CI. A permanently absent native minute may stall forward ingestion rather than silently skip measurements.
 
 ## 1.1b3
 

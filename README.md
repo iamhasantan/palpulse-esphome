@@ -6,6 +6,8 @@ PalPulse is an open-source ESPHome external component that connects a compatible
 
 No Powerpal cloud account is required for local metering.
 
+**Current stable release: [1.1](https://github.com/iamhasantan/palpulse-esphome/releases/tag/1.1).** Promoted from the tested 1.1b3 firmware without runtime changes. The recommended companion is PalPulse for Home Assistant 1.0.2b7, which remains a beta.
+
 ## Features
 
 ### Local electricity monitoring
@@ -22,7 +24,7 @@ No Powerpal cloud account is required for local metering.
 - Buffered history replay after disconnections, subject to the Powerpal meter retaining the readings.
 - Durable per-meter ESP32 NVS checkpoints and independent acknowledged-history cursor.
 - Duplicate and out-of-order measurement handling, with missing native minutes retried before advancing the counter.
-- Read-only targeted historical range replay for PalPulse for Home Assistant 1.0.2b3, without resetting NVS or moving live ACK cursors. Range requests report accepted, refused, reading, batch emitted, complete or failed through logs and the `esphome.palpulse_range_status` event.
+- Read-only targeted historical range replay for PalPulse for Home Assistant 1.0.2b7, without resetting NVS or moving live ACK cursors. Range requests report accepted, refused, reading, batch emitted, complete or failed through logs and the `esphome.palpulse_range_status` event.
 - Checkpoint, queue, BLE connection and replay diagnostics for the companion Home Assistant dashboard.
 
 ### Local control and integration
@@ -37,7 +39,7 @@ No Powerpal cloud account is required for local metering.
 - **Hardware:** A supported ESP32 development board with Bluetooth Low Energy and a compatible Powerpal meter. Select the ESPHome board definition for your actual device.
 - **Framework:** ESPHome with ESP-IDF. The repository's validated build baseline is ESPHome 2026.12.2. Other versions and boards require their own verification.
 - **History integration:** [PalPulse for Home Assistant](https://github.com/iamhasantan/palpulse-homeassistant), recommended for reliable acknowledgements and native hourly energy history.
-- **Firmware:** The example below pins the published ESPHome beta component version `1.1b3`. The Home Assistant companion is versioned separately.
+- **Firmware:** The example below pins the stable ESPHome component version `1.1`. The Home Assistant companion is versioned separately.
 
 ## Home Assistant integration requirements
 
@@ -52,7 +54,7 @@ The ESP32 component also works as ordinary ESPHome sensors. For the **full PalPu
 | `time: platform: homeassistant`, with matching `time_id` | Recommended time synchronisation for reliable timestamp handling. The component supports an optional `time_id`. |
 | `esp32_ble_tracker` and `ble_client` | Connect the ESP32 to the intended physical Powerpal meter. |
 
-Also enable **Allow the device to perform Home Assistant actions** for the ESPHome device in Home Assistant. This permission is required for ESPHome to send the history and checkpoint events. **PalPulse for Home Assistant 0.9** automatically discovers the correct per-meter acknowledgement action, so you normally do not need to type an action name.
+Also enable **Allow the device to perform Home Assistant actions** for the ESPHome device in Home Assistant. This permission is required for ESPHome to send the history and checkpoint events. **PalPulse for Home Assistant 1.0.2b7** automatically discovers the correct per-meter acknowledgement action, so you normally do not need to type an action name.
 
 The `api.encryption` key, Wi-Fi credentials and ESP-IDF board configuration are standard ESPHome settings. They are shown below as part of a complete setup. A static IP address, web server, custom bootloader options and special chip-revision settings are **not required** for PalPulse history integration.
 
@@ -92,7 +94,7 @@ wifi:
   reboot_timeout: 0s
 
 external_components:
-  - source: github://iamhasantan/palpulse-esphome@1.1b3
+  - source: github://iamhasantan/palpulse-esphome@1.1
     components: [powerpal_ble]
     refresh: 0s
 
@@ -155,9 +157,7 @@ sensor:
 
 ## Project status
 
-**Beta release:** Use stable version `1.0` unless testing the recovery changes. Do not promote to stable until real-device validation is complete.
-
-PalPulse 1.1b3 is a beta preview that improves native BLE continuity and adds targeted historical replay. A permanently missing native minute can block forward ingestion rather than silently lose consumption; inspect device logs if progress stops. Historical repair depends on the original meter buffer and matching Recorder counters. CI validates the component with ESPHome 2026.12.2 and an ESP-IDF firmware build; different hardware and Home Assistant setups should still be verified after installation. Back up your working ESPHome YAML and preserve the existing NVS checkpoint before firmware changes.
+**Stable release: 1.1.** The owner approved promotion of the tested 1.1b3 component. The firmware source and NVS storage formats are unchanged. A permanently missing native minute can block forward ingestion rather than silently lose consumption; inspect device logs if progress stops. Historical repair depends on original native readings, independent evidence and the companion integration's verified backup and reconciliation safeguards. A firmware batch submission is not proof of receipt or a completed Recorder repair. CI validates the component with ESPHome 2026.12.2 and an ESP-IDF firmware build; different hardware and Home Assistant setups should still be verified after installation. Back up your working ESPHome YAML and preserve the existing NVS checkpoint before firmware changes.
 
 ## Links
 
