@@ -273,7 +273,7 @@ void PalPulse::finish_range_batch_() {
 }
 
 void PalPulse::dump_config() {
-  ESP_LOGCONFIG(TAG, "PalPulse Powerpal BLE (1.1b3)");
+  ESP_LOGCONFIG(TAG, "PalPulse Powerpal BLE (1.2b1)");
   ESP_LOGCONFIG(TAG, "  Local BLE meter: %s", this->parent()->address_str());
   ESP_LOGCONFIG(TAG, "  Reading interval: %u minutes", this->interval_minutes_);
   ESP_LOGCONFIG(TAG, "  Live pulse updates: %s", this->wants_live_power_ ? "enabled" : "disabled");
