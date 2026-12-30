@@ -120,6 +120,15 @@ class PalPulse : public Component, public ble_client::BLEClientNode
   uint32_t range_end_{0};
   std::array<uint16_t, accounting::MAX_RECORDS_PER_REQUEST> range_pulses_{};
 
+  // Volatile diagnostics only; no checkpoint format or accounting changes.
+  uint32_t diagnostic_connections_{0};
+  uint32_t diagnostic_disconnects_{0};
+  uint32_t diagnostic_timeouts_{0};
+  uint32_t diagnostic_records_{0};
+  uint32_t diagnostic_zero_records_{0};
+  uint32_t diagnostic_invalid_records_{0};
+  uint32_t diagnostic_live_packets_{0};
+
   Phase phase_{Phase::OFFLINE};
   Request request_{Request::NONE};
   Attributes attr_{};
