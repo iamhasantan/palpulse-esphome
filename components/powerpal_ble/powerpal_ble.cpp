@@ -4,6 +4,7 @@
 #include "esphome/core/log.h"
 #include "esphome/core/hal.h"
 #include <esp_err.h>
+#include <esp_gap_ble_api.h>
 #include <nvs_flash.h>
 #include <cmath>
 #include <cstdio>
@@ -141,6 +142,11 @@ void PalPulse::publish_checkpoint_status_() {
   // to change a Recorder statistic or to overwrite the firmware NVS.
   if (!this->history_events_enabled_)
     return;
+  const uint32_t now = millis();
+  if (this->is_connected() && this->diagnostic_peer_valid_)
+    esp_ble_gap_read_rssi(this->diagnostic_peer_);
+  const bool fresh_rssi = this->is_connected() && this->diagnostic_rssi_ != 127 &&
+      now - this->diagnostic_rssi_at_ <= 120000u;
   this->fire_homeassistant_event("esphome.palpulse_checkpoint", {
       {"meter", this->parent()->address_str()},
       {"checkpoint_timestamp", std::to_string(this->counter_.last_timestamp)},
@@ -166,6 +172,15 @@ void PalPulse::publish_checkpoint_status_() {
       {"diagnostic_zero_records", std::to_string(this->diagnostic_zero_records_)},
       {"diagnostic_invalid_records", std::to_string(this->diagnostic_invalid_records_)},
       {"diagnostic_live_packets", std::to_string(this->diagnostic_live_packets_)},
+      {"diagnostic_rssi", std::to_string(fresh_rssi ? this->diagnostic_rssi_ : 127)},
+      {"diagnostic_battery", std::to_string(this->diagnostic_battery_)},
+      {"diagnostic_history_raw_lo", std::to_string(this->diagnostic_history_raw_.lo)},
+      {"diagnostic_history_raw_hi", std::to_string(this->diagnostic_history_raw_.hi)},
+      {"diagnostic_history_raw_len", std::to_string(this->diagnostic_history_raw_.length)},
+      {"diagnostic_history_raw_age_ms", std::to_string(now - this->diagnostic_history_at_)},
+      {"diagnostic_live_raw_lo", std::to_string(this->diagnostic_live_raw_.lo)},
+      {"diagnostic_live_raw_len", std::to_string(this->diagnostic_live_raw_.length)},
+      {"diagnostic_live_raw_age_ms", std::to_string(now - this->diagnostic_live_at_)},
   });
 #endif
 }
@@ -273,7 +288,7 @@ void PalPulse::finish_range_batch_() {
 }
 
 void PalPulse::dump_config() {
-  ESP_LOGCONFIG(TAG, "PalPulse Powerpal BLE (1.2b1)");
+  ESP_LOGCONFIG(TAG, "PalPulse Powerpal BLE (1.2b2)");
   ESP_LOGCONFIG(TAG, "  Local BLE meter: %s", this->parent()->address_str());
   ESP_LOGCONFIG(TAG, "  Reading interval: %u minutes", this->interval_minutes_);
   ESP_LOGCONFIG(TAG, "  Live pulse updates: %s", this->wants_live_power_ ? "enabled" : "disabled");
@@ -738,6 +753,8 @@ void PalPulse::handle_bounds_(const uint8_t *bytes, size_t length) {
 void PalPulse::handle_record_(const uint8_t *bytes, size_t length) {
   if (this->request_ != Request::STREAM)
     return;
+  this->diagnostic_history_raw_ = wire::measurement_prefix(bytes, length, true);
+  this->diagnostic_history_at_ = millis();
   // Verbose opt-in capture of measurement bytes only, before decoding.
   ESP_LOGV(TAG, "Native measurement raw (%s, %u bytes, prefix): %s",
            this->historical_stream_ ? "range" : "normal", static_cast<unsigned>(length),
@@ -828,6 +845,8 @@ void PalPulse::handle_record_(const uint8_t *bytes, size_t length) {
 void PalPulse::handle_live_(const uint8_t *bytes, size_t length) {
   if (!this->live_subscribed_ || !this->power_)
     return;
+  this->diagnostic_live_raw_ = wire::measurement_prefix(bytes, length, false);
+  this->diagnostic_live_at_ = millis();
   ESP_LOGVV(TAG, "Live pulse raw (%u bytes, prefix): %s", static_cast<unsigned>(length),
             wire::diagnostic_hex(bytes, length).c_str());
   uint32_t millis_per_pulse = 0;
@@ -896,12 +915,21 @@ void PalPulse::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t int
       ++this->diagnostic_disconnects_;
       ESP_LOGI(TAG, "Measurement BLE disconnected; count=%" PRIu32, this->diagnostic_disconnects_);
     }
+    this->diagnostic_peer_valid_ = false;
+    this->diagnostic_rssi_ = 127;
     this->clear_connection_();
     return;
   }
   if (!params)
     return;
   switch (event) {
+    case ESP_GATTC_OPEN_EVT:
+      if (params->open.status == ESP_GATT_OK && this->parent()->check_addr(params->open.remote_bda)) {
+        for (size_t i=0; i<sizeof(this->diagnostic_peer_); ++i)
+          this->diagnostic_peer_[i] = params->open.remote_bda[i];
+        this->diagnostic_peer_valid_ = true;
+      }
+      break;
     case ESP_GATTC_SEARCH_CMPL_EVT:
       if (params->search_cmpl.conn_id != this->parent()->get_conn_id() ||
           this->phase_ != Phase::OFFLINE)
@@ -1004,8 +1032,10 @@ void PalPulse::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t int
       } else if (params->read.handle == this->attr_.battery &&
                  params->read.status == ESP_GATT_OK && this->battery_) {
         uint8_t level = 0;
-        if (wire::battery_percent(params->read.value, params->read.value_len, level))
+        if (wire::battery_percent(params->read.value, params->read.value_len, level)) {
+          this->diagnostic_battery_ = level;
           this->battery_->publish_state(level);
+        }
       }
       break;
     case ESP_GATTC_NOTIFY_EVT:
@@ -1015,8 +1045,10 @@ void PalPulse::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t int
         this->handle_live_(params->notify.value, params->notify.value_len);
       else if (params->notify.handle == this->attr_.battery && this->battery_) {
         uint8_t level = 0;
-        if (wire::battery_percent(params->notify.value, params->notify.value_len, level))
+        if (wire::battery_percent(params->notify.value, params->notify.value_len, level)) {
+          this->diagnostic_battery_ = level;
           this->battery_->publish_state(level);
+        }
       }
       break;
     default:
@@ -1025,6 +1057,15 @@ void PalPulse::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t int
 }
 
 void PalPulse::gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *params) {
+  if (params && event == ESP_GAP_BLE_READ_RSSI_COMPLETE_EVT) {
+    const auto &r = params->read_rssi_cmpl;
+    if (this->diagnostic_peer_valid_ && this->is_connected() &&
+        r.status == ESP_BT_STATUS_SUCCESS && this->parent()->check_addr(params->read_rssi_cmpl.remote_addr)) {
+      this->diagnostic_rssi_ = r.rssi;
+      this->diagnostic_rssi_at_ = millis();
+    }
+    return;
+  }
   if (event != ESP_GAP_BLE_AUTH_CMPL_EVT || !params || this->phase_ != Phase::PAIRING)
     return;
   auto &auth = params->ble_security.auth_cmpl;

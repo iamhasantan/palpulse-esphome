@@ -128,6 +128,15 @@ class PalPulse : public Component, public ble_client::BLEClientNode
   uint32_t diagnostic_zero_records_{0};
   uint32_t diagnostic_invalid_records_{0};
   uint32_t diagnostic_live_packets_{0};
+  // Sampled measurement-characteristic prefixes only. Never capture control payloads.
+  wire::MeasurementPrefix diagnostic_history_raw_{};
+  wire::MeasurementPrefix diagnostic_live_raw_{};
+  uint32_t diagnostic_history_at_{0}, diagnostic_live_at_{0};
+  uint32_t diagnostic_rssi_at_{0};
+  int16_t diagnostic_rssi_{127};
+  uint8_t diagnostic_battery_{255};
+  esp_bd_addr_t diagnostic_peer_{};
+  bool diagnostic_peer_valid_{false};
 
   Phase phase_{Phase::OFFLINE};
   Request request_{Request::NONE};
