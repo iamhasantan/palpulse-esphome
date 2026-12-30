@@ -6,6 +6,10 @@ using namespace esphome::powerpal_ble;
 
 int main() {
   const uint8_t one[] = {0x04, 0x03, 0x02, 0x01, 0x34, 0x12};
+  assert(wire::diagnostic_hex(one, 6) == "040302013412");
+  assert(wire::diagnostic_hex(nullptr, 6).empty());
+  const uint8_t long_packet[20]{};
+  assert(wire::diagnostic_hex(long_packet, 20).size() == 32);
   wire::Sample s;
   assert(!wire::sample(nullptr, 6, s));
   assert(!wire::sample(one, 5, s));
