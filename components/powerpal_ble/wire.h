@@ -4,8 +4,24 @@
 // No legacy Powerpal integration implementation is imported into this module.
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace esphome::powerpal_ble::wire {
+
+// Only measurement characteristics may use this bounded diagnostic formatter.
+// Never pass pairing, authentication or other control payloads.
+inline std::string diagnostic_hex(const uint8_t *bytes, size_t size) {
+  if (!bytes) return {};
+  constexpr char hex[] = "0123456789abcdef";
+  std::string result;
+  const size_t count = size < 16 ? size : 16;
+  result.reserve(count * 2);
+  for (size_t i = 0; i < count; ++i) {
+    result += hex[bytes[i] >> 4];
+    result += hex[bytes[i] & 15];
+  }
+  return result;
+}
 
 struct Sample {
   uint32_t recorded_at{0};

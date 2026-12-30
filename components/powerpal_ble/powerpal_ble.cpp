@@ -26,6 +26,7 @@ ESPBTUUID characteristic(uint16_t slot) {
 }  // namespace
 
 void PalPulse::setup() {
+  ESP_LOGI(TAG, "PalPulse measurement diagnostics started (volatile counters reset)");
   this->counter_.device_key = accounting::meter_identity_hash(this->parent()->address_str());
   this->counter_.pulses_per_kwh = this->pulses_per_kwh_;
   this->load_checkpoint_();
@@ -157,6 +158,14 @@ void PalPulse::publish_checkpoint_status_() {
       {"replay_fault", this->history_replay_fault_ ? "true" : "false"},
       {"buffer_oldest", std::to_string(this->first_record_)},
       {"buffer_newest", std::to_string(this->newest_record_)},
+      {"diagnostic_uptime_ms", std::to_string(millis())},
+      {"diagnostic_connections", std::to_string(this->diagnostic_connections_)},
+      {"diagnostic_disconnects", std::to_string(this->diagnostic_disconnects_)},
+      {"diagnostic_timeouts", std::to_string(this->diagnostic_timeouts_)},
+      {"diagnostic_records", std::to_string(this->diagnostic_records_)},
+      {"diagnostic_zero_records", std::to_string(this->diagnostic_zero_records_)},
+      {"diagnostic_invalid_records", std::to_string(this->diagnostic_invalid_records_)},
+      {"diagnostic_live_packets", std::to_string(this->diagnostic_live_packets_)},
   });
 #endif
 }
@@ -264,7 +273,7 @@ void PalPulse::finish_range_batch_() {
 }
 
 void PalPulse::dump_config() {
-  ESP_LOGCONFIG(TAG, "PalPulse Powerpal BLE (1.1b3)");
+  ESP_LOGCONFIG(TAG, "PalPulse Powerpal BLE (1.2b1)");
   ESP_LOGCONFIG(TAG, "  Local BLE meter: %s", this->parent()->address_str());
   ESP_LOGCONFIG(TAG, "  Reading interval: %u minutes", this->interval_minutes_);
   ESP_LOGCONFIG(TAG, "  Live pulse updates: %s", this->wants_live_power_ ? "enabled" : "disabled");
@@ -591,6 +600,8 @@ void PalPulse::subscribe_records_() {
 }
 
 void PalPulse::finish_subscription_() {
+  ++this->diagnostic_connections_;
+  ESP_LOGI(TAG, "Measurement BLE ready; connection count=%" PRIu32, this->diagnostic_connections_);
   this->node_state = espbt::ClientState::ESTABLISHED;
   this->phase_ = Phase::READY;
   this->initialized_ = true;
@@ -727,13 +738,19 @@ void PalPulse::handle_bounds_(const uint8_t *bytes, size_t length) {
 void PalPulse::handle_record_(const uint8_t *bytes, size_t length) {
   if (this->request_ != Request::STREAM)
     return;
+  // Verbose opt-in capture of measurement bytes only, before decoding.
+  ESP_LOGV(TAG, "Native measurement raw (%s, %u bytes, prefix): %s",
+           this->historical_stream_ ? "range" : "normal", static_cast<unsigned>(length),
+           wire::diagnostic_hex(bytes, length).c_str());
   wire::Sample input{};
   if (!wire::sample(bytes, length, input)) {
+    ++this->diagnostic_invalid_records_;
     ESP_LOGW(TAG, "Dropped truncated measurement packet (%u bytes)", static_cast<unsigned>(length));
     return;
   }
   if (input.recorded_at < this->active_start_ || input.recorded_at > this->active_end_ ||
       !accounting::on_record_phase(input.recorded_at, this->first_record_)) {
+    ++this->diagnostic_invalid_records_;
     ESP_LOGW(TAG, "Dropped non-native or out-of-window record at %" PRIu32, input.recorded_at);
     return;
   }
@@ -748,6 +765,8 @@ void PalPulse::handle_record_(const uint8_t *bytes, size_t length) {
     this->request_timeout_();
     return;
   }
+  ++this->diagnostic_records_;
+  if (input.pulse_count == 0) ++this->diagnostic_zero_records_;
   if (this->historical_stream_) {
     if (this->records_seen_ >= this->range_pulses_.size()) {
       this->cancel_timeout("palpulse_timeout");
@@ -809,9 +828,12 @@ void PalPulse::handle_record_(const uint8_t *bytes, size_t length) {
 void PalPulse::handle_live_(const uint8_t *bytes, size_t length) {
   if (!this->live_subscribed_ || !this->power_)
     return;
+  ESP_LOGVV(TAG, "Live pulse raw (%u bytes, prefix): %s", static_cast<unsigned>(length),
+            wire::diagnostic_hex(bytes, length).c_str());
   uint32_t millis_per_pulse = 0;
   if (!wire::pulse_interval_ms(bytes, length, millis_per_pulse))
     return;
+  ++this->diagnostic_live_packets_;
   this->power_->publish_state(3600000000.0f /
                              (this->pulses_per_kwh_ * float(millis_per_pulse)));
 }
@@ -850,6 +872,7 @@ void PalPulse::stream_complete_() {
 }
 
 void PalPulse::request_timeout_() {
+  ++this->diagnostic_timeouts_;
   if (this->historical_stream_) {
     ESP_LOGW(TAG, "Historical batch interrupted after %" PRIu32 " native minutes", this->records_seen_);
     this->abort_range_("historical BLE stream incomplete or timed out");
@@ -869,6 +892,10 @@ void PalPulse::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t int
   // Disconnect events can arrive without a parameter block. Always clear
   // outstanding timers and stale connection handles on either lifecycle event.
   if (event == ESP_GATTC_DISCONNECT_EVT || event == ESP_GATTC_CLOSE_EVT) {
+    if (this->phase_ != Phase::OFFLINE) {
+      ++this->diagnostic_disconnects_;
+      ESP_LOGI(TAG, "Measurement BLE disconnected; count=%" PRIu32, this->diagnostic_disconnects_);
+    }
     this->clear_connection_();
     return;
   }

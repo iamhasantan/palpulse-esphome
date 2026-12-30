@@ -6,7 +6,7 @@ PalPulse is an open-source ESPHome external component that connects a compatible
 
 No Powerpal cloud account is required for local metering.
 
-**Current stable release: [1.1](https://github.com/iamhasantan/palpulse-esphome/releases/tag/1.1).** Promoted from the tested 1.1b3 firmware without runtime changes. The recommended companion is PalPulse for Home Assistant 1.0.2b7, which remains a beta.
+**Current stable release: [1.1](https://github.com/iamhasantan/palpulse-esphome/releases/tag/1.1).** Promoted from the tested 1.1b3 firmware without runtime changes. The diagnostic beta is **1.2b1**, paired with Home Assistant 1.0.2b13. Stable 1.1 remains available.
 
 ## Features
 
@@ -39,7 +39,7 @@ No Powerpal cloud account is required for local metering.
 - **Hardware:** A supported ESP32 development board with Bluetooth Low Energy and a compatible Powerpal meter. Select the ESPHome board definition for your actual device.
 - **Framework:** ESPHome with ESP-IDF. The repository's validated build baseline is ESPHome 2026.12.2. Other versions and boards require their own verification.
 - **History integration:** [PalPulse for Home Assistant](https://github.com/iamhasantan/palpulse-homeassistant), recommended for reliable acknowledgements and native hourly energy history.
-- **Firmware:** The example below pins the stable ESPHome component version `1.1`. The Home Assistant companion is versioned separately.
+- **Firmware:** The example below pins the diagnostic beta `1.2b1`. The Home Assistant companion is versioned separately.
 
 ## Home Assistant integration requirements
 
@@ -94,7 +94,7 @@ wifi:
   reboot_timeout: 0s
 
 external_components:
-  - source: github://iamhasantan/palpulse-esphome@1.1
+  - source: github://iamhasantan/palpulse-esphome@1.2b1
     components: [powerpal_ble]
     refresh: 0s
 
@@ -157,7 +157,7 @@ sensor:
 
 ## Project status
 
-**Stable release: 1.1.** The owner approved promotion of the tested 1.1b3 component. The firmware source and NVS storage formats are unchanged. A permanently missing native minute can block forward ingestion rather than silently lose consumption; inspect device logs if progress stops. Historical repair depends on original native readings, independent evidence and the companion integration's verified backup and reconciliation safeguards. A firmware batch submission is not proof of receipt or a completed Recorder repair. CI validates the component with ESPHome 2026.12.2 and an ESP-IDF firmware build; different hardware and Home Assistant setups should still be verified after installation. Back up your working ESPHome YAML and preserve the existing NVS checkpoint before firmware changes.
+**Diagnostic beta: 1.2b1.** Stable 1.1 is unchanged. This beta adds volatile BLE counters, uptime and opt-in verbose native measurement payload logging. NVS formats are unchanged; real-device validation is required. A permanently missing native minute can block forward ingestion rather than silently lose consumption; inspect device logs if progress stops. Historical repair depends on original native readings, independent evidence and the companion integration's verified backup and reconciliation safeguards. A firmware batch submission is not proof of receipt or a completed Recorder repair. CI validates the component with ESPHome 2026.12.2 and an ESP-IDF firmware build; different hardware and Home Assistant setups should still be verified after installation. Back up your working ESPHome YAML and preserve the existing NVS checkpoint before firmware changes.
 
 ## Links
 
