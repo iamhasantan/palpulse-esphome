@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2b1
+
+Beta for real-device testing; stable 1.1 remains unchanged.
+
+### What's Changed
+
+- Bounded verbose native measurement payload logging, excluding pairing and control traffic.
+- Volatile connection, disconnection, timeout, received record, zero record, invalid record and live packet counters with uptime in checkpoint telemetry.
+- Wire formatter regression coverage; no changes to energy accounting or NVS formats.
+
+Pair with Home Assistant 1.0.2b13. Preserve existing NVS and validate on hardware. Battery and RSSI correlation are not included.
+
 ## 1.1
 
 **Stable release.** Promotes the hardware-tested 1.1b3 implementation without changing component source, tests, configuration fixtures or NVS formats. Supersedes earlier published releases; the historical notes below remain for reference.
