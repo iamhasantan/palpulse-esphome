@@ -5,6 +5,16 @@
 using namespace esphome::powerpal_ble;
 
 int main() {
+  {
+    const uint8_t raw[] = {1,2,3,4,5,6,7};
+    auto h = esphome::powerpal_ble::wire::measurement_prefix(raw, sizeof(raw), true);
+    assert(h.lo == 0x04030201u && h.hi == 0x0605u && h.length == 7);
+    auto l = esphome::powerpal_ble::wire::measurement_prefix(raw, 2, false);
+    assert(l.lo == 0x0201u && l.hi == 0 && l.length == 2);
+    auto empty = esphome::powerpal_ble::wire::measurement_prefix(nullptr, 0, true);
+    assert(empty.length == 0);
+  }
+
   const uint8_t one[] = {0x04, 0x03, 0x02, 0x01, 0x34, 0x12};
   assert(wire::diagnostic_hex(one, 6) == "040302013412");
   assert(wire::diagnostic_hex(nullptr, 6).empty());

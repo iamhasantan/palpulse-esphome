@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2b2
+
+Beta. Sampled measurement-path telemetry for Home Assistant 1.0.2b15.
+
+- Report the latest raw protocol-defined historical/live measurement prefixes, original lengths and sample ages. No pairing or control payloads captured.
+- Report connected-peer RSSI when available and last valid battery reading when configured.
+- Preserve existing durable accounting, NVS, acknowledged history and replay behaviour. Counters remain volatile; companion retains observed samples across restarts. Hardware validation required.
+
 ## 1.2b1
 
 Beta for real-device testing; stable 1.1 remains unchanged.

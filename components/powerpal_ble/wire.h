@@ -23,6 +23,26 @@ inline std::string diagnostic_hex(const uint8_t *bytes, size_t size) {
   return result;
 }
 
+// Keep only the protocol-defined first six historical or four live bytes.
+// Length is retained so short/invalid packets can be distinguished from zeroes.
+struct MeasurementPrefix {
+  uint32_t lo{0};
+  uint16_t hi{0};
+  uint16_t length{0};
+};
+
+inline MeasurementPrefix measurement_prefix(const uint8_t *bytes, size_t size, bool historical) {
+  MeasurementPrefix out{};
+  if (!bytes) return out;
+  out.length = size > 65535 ? 65535 : static_cast<uint16_t>(size);
+  for (size_t i=0; i<size && i<4; ++i)
+    out.lo |= uint32_t(bytes[i]) << (8*i);
+  if (historical)
+    for (size_t i=4; i<size && i<6; ++i)
+      out.hi |= uint16_t(bytes[i]) << (8*(i-4));
+  return out;
+}
+
 struct Sample {
   uint32_t recorded_at{0};
   uint16_t pulse_count{0};
