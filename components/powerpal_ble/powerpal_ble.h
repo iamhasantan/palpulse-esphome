@@ -109,6 +109,8 @@ class PalPulse : public Component, public ble_client::BLEClientNode
   bool save_history_ack_();
   void load_history_ack_();
   void publish_checkpoint_status_();
+  void signal_sample_(int32_t request_id);
+  void publish_signal_sample_(int32_t request_id, bool valid, int16_t rssi);
   void replay_from_checkpoint_();
   void replay_range_(int32_t start, int32_t end);
   void finish_range_batch_();
@@ -137,6 +139,10 @@ class PalPulse : public Component, public ble_client::BLEClientNode
   uint8_t diagnostic_battery_{255};
   esp_bd_addr_t diagnostic_peer_{};
   bool diagnostic_peer_valid_{false};
+  int32_t signal_request_id_{0};
+  uint32_t signal_requested_at_{0};
+  bool signal_request_pending_{false};
+  bool signal_request_seen_{false};
 
   Phase phase_{Phase::OFFLINE};
   Request request_{Request::NONE};

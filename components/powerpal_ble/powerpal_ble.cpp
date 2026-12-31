@@ -46,6 +46,11 @@ void PalPulse::setup() {
     snprintf(service_name, sizeof(service_name), "palpulse_range_%08" PRIx32,
              this->counter_.device_key);
     this->register_service(&PalPulse::replay_range_, service_name, {"start", "end"});
+#ifdef USE_API_HOMEASSISTANT_SERVICES
+    snprintf(service_name, sizeof(service_name), "palpulse_signal_%08" PRIx32,
+             this->counter_.device_key);
+    this->register_service(&PalPulse::signal_sample_, service_name, {"request_id"});
+#endif
 #else
     ESP_LOGE(TAG, "Reliable history requires api.custom_services: true");
     this->history_replay_fault_ = true;
@@ -135,6 +140,42 @@ void PalPulse::loop() {
 #endif
 }
 
+// One diagnostic RSSI request per second at most. No persistent mode, timers,
+// GATT writes, replay or accounting changes. Only emit a fresh callback result.
+void PalPulse::signal_sample_(int32_t request_id) {
+#ifdef USE_API_HOMEASSISTANT_SERVICES
+  if (request_id <= 0 || !this->history_events_enabled_)
+    return;
+  const uint32_t now = millis();
+  if (this->signal_request_seen_ && now - this->signal_requested_at_ < 900u)
+    return;
+  this->signal_request_seen_ = true;
+  this->signal_requested_at_ = now;
+  this->signal_request_id_ = request_id;
+  this->signal_request_pending_ = false;
+  if (!this->is_connected() || !this->diagnostic_peer_valid_) {
+    this->publish_signal_sample_(request_id, false, 0);
+    return;
+  }
+  this->signal_request_pending_ = true;
+  if (esp_ble_gap_read_rssi(this->diagnostic_peer_) != ESP_OK) {
+    this->signal_request_pending_ = false;
+    this->publish_signal_sample_(request_id, false, 0);
+  }
+#endif
+}
+
+void PalPulse::publish_signal_sample_(int32_t request_id, bool valid, int16_t rssi) {
+#ifdef USE_API_HOMEASSISTANT_SERVICES
+  this->fire_homeassistant_event("esphome.palpulse_signal", {
+      {"meter", this->parent()->address_str()},
+      {"request_id", std::to_string(request_id)},
+      {"valid", valid ? "true" : "false"},
+      {"rssi", std::to_string(rssi)},
+  });
+#endif
+}
+
 void PalPulse::publish_checkpoint_status_() {
 #ifdef USE_API_HOMEASSISTANT_SERVICES
   // Informational only. These values come from the saved local counter and
@@ -143,7 +184,8 @@ void PalPulse::publish_checkpoint_status_() {
   if (!this->history_events_enabled_)
     return;
   const uint32_t now = millis();
-  if (this->is_connected() && this->diagnostic_peer_valid_)
+  if (this->is_connected() && this->diagnostic_peer_valid_ &&
+      (!this->signal_request_pending_ || now - this->signal_requested_at_ >= 2000u))
     esp_ble_gap_read_rssi(this->diagnostic_peer_);
   const bool fresh_rssi = this->is_connected() && this->diagnostic_rssi_ != 127 &&
       now - this->diagnostic_rssi_at_ <= 120000u;
@@ -288,7 +330,7 @@ void PalPulse::finish_range_batch_() {
 }
 
 void PalPulse::dump_config() {
-  ESP_LOGCONFIG(TAG, "PalPulse Powerpal BLE (1.2b2)");
+  ESP_LOGCONFIG(TAG, "PalPulse Powerpal BLE (1.2b3)");
   ESP_LOGCONFIG(TAG, "  Local BLE meter: %s", this->parent()->address_str());
   ESP_LOGCONFIG(TAG, "  Reading interval: %u minutes", this->interval_minutes_);
   ESP_LOGCONFIG(TAG, "  Live pulse updates: %s", this->wants_live_power_ ? "enabled" : "disabled");
@@ -917,6 +959,10 @@ void PalPulse::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t int
     }
     this->diagnostic_peer_valid_ = false;
     this->diagnostic_rssi_ = 127;
+    if (this->signal_request_pending_) {
+      this->signal_request_pending_ = false;
+      this->publish_signal_sample_(this->signal_request_id_, false, 0);
+    }
     this->clear_connection_();
     return;
   }
@@ -1060,9 +1106,17 @@ void PalPulse::gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_pa
   if (params && event == ESP_GAP_BLE_READ_RSSI_COMPLETE_EVT) {
     const auto &r = params->read_rssi_cmpl;
     if (this->diagnostic_peer_valid_ && this->is_connected() &&
-        r.status == ESP_BT_STATUS_SUCCESS && this->parent()->check_addr(params->read_rssi_cmpl.remote_addr)) {
-      this->diagnostic_rssi_ = r.rssi;
-      this->diagnostic_rssi_at_ = millis();
+        this->parent()->check_addr(params->read_rssi_cmpl.remote_addr)) {
+      const bool valid = r.status == ESP_BT_STATUS_SUCCESS && r.rssi >= -127 && r.rssi <= 20;
+      if (valid) {
+        this->diagnostic_rssi_ = r.rssi;
+        this->diagnostic_rssi_at_ = millis();
+      }
+      if (this->signal_request_pending_) {
+        this->signal_request_pending_ = false;
+        if (millis() - this->signal_requested_at_ < 2000u)
+          this->publish_signal_sample_(this->signal_request_id_, valid, valid ? r.rssi : 0);
+      }
     }
     return;
   }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2b3
+
+Beta. On-demand Signal Finder for Home Assistant 1.0.2b17.
+
+- Register a per-meter read-only RSSI sampling action. Return only fresh connected-peer BLE results, never Wi-Fi or stale values.
+- Rate-limit requests; no continuous high-rate polling or persistent mode. No NVS, history delivery, repair or accounting changes.
+- Hardware positioning validation remains required.
+
 ## 1.2b2
 
 Beta. Sampled measurement-path telemetry for Home Assistant 1.0.2b15.
